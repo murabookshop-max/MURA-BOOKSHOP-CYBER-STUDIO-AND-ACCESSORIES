@@ -1,0 +1,16 @@
+{
+  "name": "mura-services",
+  "version": "1.0.0",
+  "description": "MURA BOOKSHOP, CYBER, STUDIO & ACCESSORIES",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.2",
+    "express": "^5.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "sqlite3": "^5.1.7"
+  }
+}
