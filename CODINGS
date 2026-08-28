@@ -1,0 +1,650 @@
+const express = require("express");
+const sqlite3 = require("sqlite3").verbose();
+const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
+const path = require("path");
+
+const app = express();
+const PORT = 3000;
+
+const JWT_SECRET = "CHANGE_THIS_SECRET_LATER";
+
+const db = new sqlite3.Database("./mura.db");
+
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+app.use(express.static(path.join(__dirname, "public")));
+
+/* =========================
+   DATABASE
+========================= */
+
+db.serialize(() => {
+
+    db.run(`
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            phone TEXT NOT NULL,
+            email TEXT UNIQUE NOT NULL,
+            password TEXT NOT NULL,
+            role TEXT DEFAULT 'customer',
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    `);
+
+    db.run(`
+        CREATE TABLE IF NOT EXISTS services (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            category TEXT NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT,
+            price REAL DEFAULT 0,
+            active INTEGER DEFAULT 1
+        )
+    `);
+
+    db.run(`
+        CREATE TABLE IF NOT EXISTS requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            reference TEXT UNIQUE NOT NULL,
+            user_id INTEGER NOT NULL,
+            service_id INTEGER NOT NULL,
+            details TEXT,
+            status TEXT DEFAULT 'Pending',
+            payment_status TEXT DEFAULT 'Unpaid',
+            amount REAL DEFAULT 0,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+
+            FOREIGN KEY(user_id)
+            REFERENCES users(id),
+
+            FOREIGN KEY(service_id)
+            REFERENCES services(id)
+        )
+    `);
+
+    /* Create admin */
+
+    const password = bcrypt.hashSync("ChangeMe123!", 10);
+
+    db.run(`
+        INSERT OR IGNORE INTO users
+        (name, phone, email, password, role)
+        VALUES (?, ?, ?, ?, ?)
+    `,
+    [
+        "MURA Administrator",
+        "0700000000",
+        "admin@mura.local",
+        password,
+        "admin"
+    ]);
+
+    /* Default services */
+
+    db.get(
+        "SELECT COUNT(*) AS count FROM services",
+        (err, row) => {
+
+            if (err || row.count > 0) return;
+
+            const services = [
+
+                ["BOOKSHOP",
+                 "Books & Stationery",
+                 "Books, stationery and school supplies",
+                 0],
+
+                ["CYBER",
+                 "KRA Services",
+                 "KRA registration and returns assistance",
+                 0],
+
+                ["CYBER",
+                 "HELB / HEF",
+                 "HELB and HEF application assistance",
+                 0],
+
+                ["CYBER",
+                 "Good Conduct",
+                 "Good Conduct application assistance",
+                 0],
+
+                ["CYBER",
+                 "TSC Services",
+                 "TSC online services assistance",
+                 0],
+
+                ["CYBER",
+                 "Typing",
+                 "Typing and document preparation",
+                 0],
+
+                ["CYBER",
+                 "Printing",
+                 "Document printing",
+                 0],
+
+                ["CYBER",
+                 "Scanning",
+                 "Document scanning",
+                 0],
+
+                ["CYBER",
+                 "Photocopying",
+                 "Photocopy services",
+                 0],
+
+                ["CYBER",
+                 "Lamination",
+                 "Document lamination",
+                 0],
+
+                ["CYBER",
+                 "Binding",
+                 "Document binding",
+                 0],
+
+                ["STUDIO",
+                 "Passport Photos",
+                 "Passport and ID photos",
+                 0],
+
+                ["STUDIO",
+                 "Photo Printing",
+                 "Photo printing",
+                 0],
+
+                ["STUDIO",
+                 "Photo Editing",
+                 "Professional photo editing",
+                 0],
+
+                ["STUDIO",
+                 "Photography",
+                 "Photography services",
+                 0],
+
+                ["ACCESSORIES",
+                 "Phone Accessories",
+                 "Chargers, cables, earphones and accessories",
+                 0],
+
+                ["ACCESSORIES",
+                 "Computer Accessories",
+                 "Computer accessories and peripherals",
+                 0]
+            ];
+
+            const statement = db.prepare(`
+                INSERT INTO services
+                (category, name, description, price)
+                VALUES (?, ?, ?, ?)
+            `);
+
+            services.forEach(service => {
+                statement.run(service);
+            });
+
+            statement.finalize();
+        }
+    );
+});
+
+/* =========================
+   AUTHENTICATION
+========================= */
+
+function authenticate(req, res, next) {
+
+    const header = req.headers.authorization;
+
+    if (!header) {
+        return res.status(401).json({
+            error: "Login required"
+        });
+    }
+
+    const token = header.replace("Bearer ", "");
+
+    try {
+
+        req.user = jwt.verify(
+            token,
+            JWT_SECRET
+        );
+
+        next();
+
+    } catch {
+
+        res.status(401).json({
+            error: "Invalid login"
+        });
+    }
+}
+
+function adminOnly(req, res, next) {
+
+    if (req.user.role !== "admin") {
+
+        return res.status(403).json({
+            error: "Administrator access required"
+        });
+    }
+
+    next();
+}
+
+/* =========================
+   REGISTER
+========================= */
+
+app.post("/api/register", (req, res) => {
+
+    const {
+        name,
+        phone,
+        email,
+        password
+    } = req.body;
+
+    if (!name || !phone || !email || !password) {
+
+        return res.status(400).json({
+            error: "All fields are required"
+        });
+    }
+
+    if (password.length < 6) {
+
+        return res.status(400).json({
+            error: "Password must be at least 6 characters"
+        });
+    }
+
+    const encryptedPassword =
+        bcrypt.hashSync(password, 10);
+
+    db.run(`
+        INSERT INTO users
+        (name, phone, email, password)
+        VALUES (?, ?, ?, ?)
+    `,
+    [
+        name,
+        phone,
+        email.toLowerCase(),
+        encryptedPassword
+    ],
+    function(error) {
+
+        if (error) {
+
+            return res.status(400).json({
+                error: "Email already exists"
+            });
+        }
+
+        res.json({
+            message: "Account created successfully"
+        });
+    });
+});
+
+/* =========================
+   LOGIN
+========================= */
+
+app.post("/api/login", (req, res) => {
+
+    const {
+        email,
+        password
+    } = req.body;
+
+    db.get(
+        "SELECT * FROM users WHERE email = ?",
+        [email.toLowerCase()],
+        (error, user) => {
+
+            if (
+                error ||
+                !user ||
+                !bcrypt.compareSync(
+                    password,
+                    user.password
+                )
+            ) {
+
+                return res.status(401).json({
+                    error: "Incorrect email or password"
+                });
+            }
+
+            const token = jwt.sign(
+                {
+                    id: user.id,
+                    name: user.name,
+                    email: user.email,
+                    role: user.role
+                },
+                JWT_SECRET,
+                {
+                    expiresIn: "7d"
+                }
+            );
+
+            res.json({
+                token,
+
+                user: {
+                    id: user.id,
+                    name: user.name,
+                    email: user.email,
+                    role: user.role
+                }
+            });
+        }
+    );
+});
+
+/* =========================
+   SERVICES
+========================= */
+
+app.get("/api/services", (req, res) => {
+
+    db.all(
+        "SELECT * FROM services WHERE active = 1 ORDER BY category, name",
+        [],
+        (error, services) => {
+
+            if (error) {
+
+                return res.status(500).json({
+                    error: "Unable to load services"
+                });
+            }
+
+            res.json(services);
+        }
+    );
+});
+
+/* =========================
+   CREATE REQUEST
+========================= */
+
+app.post(
+    "/api/requests",
+    authenticate,
+    (req, res) => {
+
+        const {
+            service_id,
+            details
+        } = req.body;
+
+        if (!service_id) {
+
+            return res.status(400).json({
+                error: "Please select a service"
+            });
+        }
+
+        db.get(
+            "SELECT * FROM services WHERE id = ?",
+            [service_id],
+            (error, service) => {
+
+                if (error || !service) {
+
+                    return res.status(400).json({
+                        error: "Service not found"
+                    });
+                }
+
+                const reference =
+                    "MURA-" +
+                    Date.now();
+
+                db.run(`
+                    INSERT INTO requests
+                    (
+                        reference,
+                        user_id,
+                        service_id,
+                        details,
+                        amount
+                    )
+                    VALUES (?, ?, ?, ?, ?)
+                `,
+                [
+                    reference,
+                    req.user.id,
+                    service_id,
+                    details || "",
+                    service.price
+                ],
+                function(error) {
+
+                    if (error) {
+
+                        return res.status(500).json({
+                            error: "Request failed"
+                        });
+                    }
+
+                    res.json({
+                        message:
+                            "Request submitted successfully",
+
+                        reference
+                    });
+                });
+            }
+        );
+    }
+);
+
+/* =========================
+   CUSTOMER REQUESTS
+========================= */
+
+app.get(
+    "/api/my-requests",
+    authenticate,
+    (req, res) => {
+
+        db.all(`
+            SELECT
+                requests.*,
+                services.category,
+                services.name AS service_name
+
+            FROM requests
+
+            JOIN services
+            ON services.id = requests.service_id
+
+            WHERE requests.user_id = ?
+
+            ORDER BY requests.id DESC
+        `,
+        [req.user.id],
+        (error, rows) => {
+
+            if (error) {
+
+                return res.status(500).json({
+                    error: "Unable to load requests"
+                });
+            }
+
+            res.json(rows);
+        });
+    }
+);
+
+/* =========================
+   ADMIN REQUESTS
+========================= */
+
+app.get(
+    "/api/admin/requests",
+    authenticate,
+    adminOnly,
+    (req, res) => {
+
+        db.all(`
+            SELECT
+                requests.*,
+                users.name AS customer_name,
+                users.phone,
+                users.email,
+                services.category,
+                services.name AS service_name
+
+            FROM requests
+
+            JOIN users
+            ON users.id = requests.user_id
+
+            JOIN services
+            ON services.id = requests.service_id
+
+            ORDER BY requests.id DESC
+        `,
+        [],
+        (error, rows) => {
+
+            if (error) {
+
+                return res.status(500).json({
+                    error: "Unable to load requests"
+                });
+            }
+
+            res.json(rows);
+        });
+    }
+);
+
+/* =========================
+   ADMIN UPDATE REQUEST
+========================= */
+
+app.patch(
+    "/api/admin/requests/:id",
+    authenticate,
+    adminOnly,
+    (req, res) => {
+
+        const {
+            status,
+            payment_status,
+            amount
+        } = req.body;
+
+        db.run(`
+            UPDATE requests
+
+            SET
+                status = ?,
+                payment_status = ?,
+                amount = ?
+
+            WHERE id = ?
+        `,
+        [
+            status,
+            payment_status,
+            amount || 0,
+            req.params.id
+        ],
+        function(error) {
+
+            if (error || !this.changes) {
+
+                return res.status(404).json({
+                    error: "Request not found"
+                });
+            }
+
+            res.json({
+                message:
+                    "Request updated successfully"
+            });
+        }
+        );
+    }
+);
+
+/* =========================
+   ADMIN STATISTICS
+========================= */
+
+app.get(
+    "/api/admin/stats",
+    authenticate,
+    adminOnly,
+    (req, res) => {
+
+        db.get(
+            "SELECT COUNT(*) AS total FROM requests",
+            (e, total) => {
+
+                db.get(
+                    "SELECT COUNT(*) AS pending FROM requests WHERE status='Pending'",
+                    (e, pending) => {
+
+                        db.get(
+                            "SELECT COUNT(*) AS processing FROM requests WHERE status='Processing'",
+                            (e, processing) => {
+
+                                db.get(
+                                    "SELECT COUNT(*) AS completed FROM requests WHERE status='Completed'",
+                                    (e, completed) => {
+
+                                        db.get(
+                                            `SELECT COALESCE(SUM(amount),0) AS revenue
+                                             FROM requests
+                                             WHERE payment_status='Paid'`,
+                                            (e, revenue) => {
+
+                                                res.json({
+                                                    total: total.total,
+                                                    pending: pending.pending,
+                                                    processing: processing.processing,
+                                                    completed: completed.completed,
+                                                    revenue: revenue.revenue
+                                                });
+                                            }
+                                        );
+                                    }
+                                );
+                            }
+                        );
+                    }
+                );
+            }
+        );
+    }
+);
+
+/* =========================
+   START SERVER
+========================= */
+
+app.listen(
+    PORT,
+    () => {
+
+        console.log(
+            `MURA SERVICES running at http://localhost:${PORT}`
+        );
+
+    }
+);
